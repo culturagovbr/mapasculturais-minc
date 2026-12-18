@@ -5,6 +5,11 @@ Todas as mudanças notáveis no projeto serão documentadas neste arquivo.
 O formato é baseado no [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/)
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Melhorias
+- Adiciona resolução segura de miniaturas de vídeos públicos do TikTok e Instagram para uso na galeria de vídeos da BaseV2, incluindo URLs canônicas e links compartilhados
+- Adiciona testes automatizados para normalização das URLs, redirecionamentos permitidos e extração das miniaturas
+
 ## [7.9.1] - 2026-12-16
 
 ### Novas Funcionalidades
