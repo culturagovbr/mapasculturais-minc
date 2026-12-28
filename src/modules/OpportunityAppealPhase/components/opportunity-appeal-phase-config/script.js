@@ -24,10 +24,9 @@ app.component('opportunity-appeal-phase-config' , {
 
     data() {
         return {
-            processing: false,
             phaseData: {},
             entity: null,
-            moreResponse: false,   
+            moreResponse: false,
         }
     },
 
@@ -47,26 +46,53 @@ app.component('opportunity-appeal-phase-config' , {
             }
         },
 
-        fromDateMin() {
-            return this.phase.publishTimestamp || this.phase.registrationFrom || this.phase.evaluationMethodConfiguration?.evaluationFrom;
-        },
-
-        fromDateMax() {
-            return null;
-        },
-
-        toDateMin() {
-            return this.phase.appealPhase?.registrationFrom || this.phase.appealPhase?.evaluationMethodConfiguration?.evaluationFrom;
-        },
-
-        toDateMax() {
-            return null;
-        },
     },
 
     methods: {
+        // The canonical appeal phase reference is opportunity.appealPhase on an evaluation phase and
+        // phase.appealPhase otherwise (the same target as the createAppealPhase POST). On an
+        // evaluation phase, phase.appealPhase is a legacy mirror the server also sends: kept in
+        // sync by writes, never the source of truth for them (reads may still prefer it because
+        // it carries the Entity instance).
+        setAppealPhaseRef(value) {
+            const isEvaluationPhase = this.phase?.__objectType === 'evaluationmethodconfiguration';
+            const target = isEvaluationPhase ? this.phase.opportunity : this.phase;
+
+            if (target) {
+                target.appealPhase = value;
+            }
+
+            if (isEvaluationPhase) {
+                this.phase.appealPhase = value;
+            }
+        },
+
+        // Maps a create/delete rejection to the text of the single error notice the user must
+        // see, or null when the request layer (Entity.js) already showed one:
+        // - Entity.__handledError: catchErrors() already pushed the server message (5xx, 400
+        //   with error, 403). handled is reported regardless of __messagesEnabled, so this
+        //   assumes messages stay enabled on phase/appeal-phase entities (true today).
+        // - status 0: doCatch() already pushed 'erro inesperado'. Reached by destroy(), whose
+        //   await sits inside the try; POST() rejects before its try on network failure, so
+        //   there it is defensive and the raw error falls through to the fallback text.
+        // Uncaught server exceptions arrive as {error: true, message} (top-level), which
+        // catchErrors() does not read: pre-existing generic-layer limitation.
+        appealPhaseErrorMessage(error, fallbackText) {
+            if (error?.[Entity.__handledError] || error?.status === 0) {
+                return null;
+            }
+
+            // errorJson() payload: {error: true, data: <string | {message}>}
+            const data = error?.data;
+            let message = data;
+            if (data && typeof data === 'object') {
+                message = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+            }
+
+            return typeof message === 'string' && message.trim() ? message : fallbackText;
+        },
+
         async createAppealPhase() {
-            this.processing = true;
             const messages = useMessages();
         
             const target = this.phase.__objectType === 'evaluationmethodconfiguration' 
@@ -80,14 +106,15 @@ app.component('opportunity-appeal-phase-config' , {
                     this.phaseData = data;
 
                     this.entity = Entity.fromJson(data);
-                    this.phase.appealPhase = this.entity;
-                    this.processing = false;
-        
+                    this.setAppealPhaseRef(this.entity);
+
                     messages.success(this.text('Fase de recurso criada com sucesso'));
                 })
                 .catch((error) => {
-                    messages.error(error.data);
-                    this.processing = false;
+                    const message = this.appealPhaseErrorMessage(error, this.text('Não foi possível criar a fase de recurso'));
+                    if (message) {
+                        messages.error(message);
+                    }
                 });
         },
 
@@ -134,30 +161,28 @@ app.component('opportunity-appeal-phase-config' , {
                 // mantém entidade já carregada das fases
             }
 
-            if (this.phase?.appealPhase) {
-                this.phase.appealPhase = this.entity;
-            }
-            if (this.phase?.opportunity?.appealPhase) {
-                this.phase.opportunity.appealPhase = this.entity;
-            }
+            this.setAppealPhaseRef(this.entity);
         },
 
         async deleteAppealPhase() {
             const messages = useMessages();
-            this.processing = true;
             const entity = this.entity;
 
             try {
                 this.entity = null;
                 await entity.destroy();
+                // undefined is the "absent" state populate() leaves for an entity metadata;
+                // null would be sent as appealPhase: null in the next PATCH of the phase
+                this.setAppealPhaseRef(undefined);
                 messages.success(this.text('Fase de recurso excluída com sucesso'));
                 
             } catch (error) {
                 this.entity = entity;
-                messages.error(error);
+                const message = this.appealPhaseErrorMessage(error, this.text('Não foi possível excluir a fase de recurso'));
+                if (message) {
+                    messages.error(message);
+                }
             }
-
-            this.processing = false;         
         }
 
     }

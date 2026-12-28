@@ -32,6 +32,13 @@ class Module extends \MapasCulturais\Module {
         $app = App::i();
         $self = $this;
 
+        // Expõe a flag da publicação em dois estágios para o frontend.
+        // Desligada, as telas do proponente e do gestor seguem o fluxo da 7.8.27.
+        $app->hook('mapas.printJsObject:before', function() use ($self) {
+            /** @var \MapasCulturais\Theme $this */
+            $this->jsObject['config']['appealTwoStagePublish'] = $self->isTwoStagePublishEnabled();
+        });
+
         $app->hook('entity(RegistrationEvaluation).canUser(modify)', function ($user, &$result) use ($self) {
             /** @var RegistrationEvaluation $this */
             if ($result || $user->is('guest')) {
@@ -250,11 +257,16 @@ class Module extends \MapasCulturais\Module {
          * filtragem por elas não é suportada (PropertyDoesNotExists).
          */
         $app->hook('ApiQuery(registrationevaluation).findResult', function (&$result) use ($self) {
-            $self->enrichEvaluationScoreColumns($result);
+            // Com a flag desligada, as colunas pedidas no @select ficam nulas.
+            if ($self->isAppealScoreCorrectionEnabled()) {
+                $self->enrichEvaluationScoreColumns($result);
+            }
         });
 
         $app->hook('ApiQuery(registration).findResult', function (&$result) use ($self) {
-            $self->enrichRegistrationScoreColumns($result);
+            if ($self->isAppealScoreCorrectionEnabled()) {
+                $self->enrichRegistrationScoreColumns($result);
+            }
             $self->enrichPreliminaryResultSnapshot($result);
         });
 
@@ -271,6 +283,58 @@ class Module extends \MapasCulturais\Module {
             if (!$this->isNew()) {
                 $phase_name = $this->evaluationMethodConfiguration?->name ?? $this->name;
                 $self->syncAppealPhaseName($this, $phase_name);
+            }
+        });
+
+        /*
+         * #193 — an appealPhase reference must not outlive the appeal phase it points to.
+         *
+         * The UI removes the phase with DELETE opportunity/destroy/<id> (Entity::destroy()),
+         * which deleted only the phase: the opportunity metadata kept pointing to the removed
+         * id (ghost reference) and createAppealPhase answered "already exists" from then on.
+         *
+         * Hook point: Doctrine's preRemove. Every permanent removal of an Opportunity goes
+         * through it — Entity::destroy() and the cascade from the parent — while the :after
+         * hooks cannot do the job: Doctrine 2.16 nulls the identifier in
+         * UnitOfWork::executeDeletions() BEFORE dispatching postRemove, and destroy:after
+         * either runs after that same flush (destroy(true)) or before the phase is actually
+         * deleted (destroy(false)). preRemove, in turn, is dispatched inside em->remove(),
+         * at scheduling time: the identifier is still set and the DQL below still sees the
+         * database intact. The reference is looked up by its serialized value — (string) $this,
+         * "<class>:<id>", exactly what the entity serializer stores (Opportunity::getClassName()
+         * is the same for any subclass) — not through $this->parent, and is scheduled in the
+         * same Unit of Work as the phase, so the pending flush deletes both atomically.
+         * Without a flush nothing is deleted — the same contract as the removal of the phase.
+         *
+         * Maintenance: persist() cancels a scheduled removal, and Entity::save() re-persists
+         * the metadata of the saved owner (cascade persist on __metadata). A save() of the
+         * referencing opportunity between this scheduling and the flush would therefore keep
+         * the ghost. Unreachable today: an appeal phase is permanently removed only through
+         * destroy(true) (which flushes in the same call) or through the parent's cascade,
+         * where the referencing opportunity is removed as well.
+         */
+        $app->hook('entity(Opportunity).remove:before', function () use ($app) {
+            /** @var Opportunity $this */
+            // destroy() has already set STATUS_TRASH at this point; the status half of the
+            // predicate still covers a live phase removed without it (Doctrine's cascade).
+            if (!\OpportunityPhases\Module::isAppealPhaseOpportunity($this)) {
+                return;
+            }
+
+            $references = $app->em->createQuery("
+                SELECT meta
+                FROM \MapasCulturais\Entities\OpportunityMeta meta
+                WHERE meta.key = 'appealPhase'
+                  AND meta.value = :reference
+            ")
+                ->setParameter('reference', (string) $this)
+                ->getResult();
+
+            // Scheduled, not flushed: a flush here would run inside the removal cascade,
+            // and Entity::delete() delegates its permission check to the referencing
+            // opportunity, which may itself be in that cascade.
+            foreach ($references as $reference) {
+                $app->em->remove($reference);
             }
         });
 
@@ -421,7 +485,7 @@ class Module extends \MapasCulturais\Module {
                     parse booleano da metadata registrada pelo módulo
                     (default false), como os demais gates do two-stage.
                 */
-                if (!(bool) $opportunity->publishedPreliminaryRegistrations) {
+                if ($self->isTwoStagePublishEnabled() && !(bool) $opportunity->publishedPreliminaryRegistrations) {
                     $this->errorJson(i::__('O resultado preliminar precisa estar publicado para solicitar recurso'), 403);
                 }
 
@@ -526,11 +590,11 @@ class Module extends \MapasCulturais\Module {
         });
 
         /* PR4 — aplica correção de nota no slot designado (APPEAL_SCORE_CORRECTION) */
-        $app->hook('POST(registrationEvaluation.applyAppealCorrection)', function () use ($app) {
+        $app->hook('POST(registrationEvaluation.applyAppealCorrection)', function () use ($app, $self) {
             /** @var Controllers\RegistrationEvaluation $this */
             $this->requireAuthentication();
 
-            if (!(bool) env('APPEAL_SCORE_CORRECTION', false)) {
+            if (!$self->isAppealScoreCorrectionEnabled()) {
                 $this->errorJson(i::__('Correção de notas por recurso desabilitada'), 404);
             }
 
@@ -638,7 +702,10 @@ class Module extends \MapasCulturais\Module {
 
     public function isTwoStagePublishEnabled(): bool
     {
-        return (bool) env('APPEAL_TWO_STAGE_PUBLISH', $this->config['featureFlag.appealTwoStagePublish']);
+        $value = env('APPEAL_TWO_STAGE_PUBLISH', $this->config['featureFlag.appealTwoStagePublish']);
+
+        // (bool) ligaria a flag com qualquer texto, inclusive "off" e "no".
+        return filter_var($value, FILTER_VALIDATE_BOOLEAN);
     }
 
     /**
@@ -959,6 +1026,14 @@ class Module extends \MapasCulturais\Module {
     public function enrichPreliminaryResultSnapshot(array &$result): void
     {
         if (!$result || !array_key_exists('preliminaryResultSnapshot', $result[0])) {
+            return;
+        }
+
+        // Flag desligada depois de usada: o snapshot gravado não é exposto.
+        if (!$this->isTwoStagePublishEnabled()) {
+            foreach ($result as &$row) {
+                $row['preliminaryResultSnapshot'] = null;
+            }
             return;
         }
 
@@ -1399,7 +1474,19 @@ class Module extends \MapasCulturais\Module {
 
     public function isAppealScoreCorrectionEnabled(): bool
     {
-        return (bool) env('APPEAL_SCORE_CORRECTION', $this->config['featureFlag.appealScoreCorrection']);
+        $value = env('APPEAL_SCORE_CORRECTION', $this->config['featureFlag.appealScoreCorrection']);
+
+        return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Mesma flag, para quem não tem a instância do módulo (controllers, serviços e componentes).
+     */
+    public static function isScoreCorrectionActive(): bool
+    {
+        $module = App::i()->modules['OpportunityAppealPhase'] ?? null;
+
+        return $module instanceof self && $module->isAppealScoreCorrectionEnabled();
     }
 
     /**

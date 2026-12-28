@@ -12,11 +12,18 @@ $this->import('
     registration-results
     mc-loading
 ');
+
+$appeal_two_stage = isset($app->modules['OpportunityAppealPhase']) && $app->modules['OpportunityAppealPhase']->isTwoStagePublishEnabled();
 ?>
 <div v-if="!phase.isLastPhase" class="opportunity-phases-timeline__box">
+    <?php if ($appeal_two_stage): ?>
     <label class="semibold opportunity-phases-timeline__label"><?= i::__('Resultado preliminar:')?></label>
     <!-- R02 (#66): com valor formatado, o resultado substitui o status da fase -->
     <mc-status v-if="!hasMethodResult(preliminarySnapshotValue)" :status-name="getStatusDisplay(registration)"></mc-status>
+    <?php else: ?>
+    <label class="semibold opportunity-phases-timeline__label"><?= i::__('Resultado da fase:')?></label>
+    <mc-status :status-name="getStatusDisplay(registration)"></mc-status>
+    <?php endif; ?>
 
     <!--
         R02 (#66): snapshot do resultado preliminar (#64) quando há resultado
@@ -25,6 +32,7 @@ $this->import('
         detalhamento (ex.: simples, sem publishEvaluationDetails) nunca o
         exibiam e a box ficava só no mc-status vigente.
     -->
+    <?php if ($appeal_two_stage): ?>
     <template v-if="preliminarySnapshotValue !== null">
         <div v-if="phaseType == 'qualification'"><?= i::__('Resultado:') ?> <strong :class="qualificationColor(preliminarySnapshotValue)"><mc-icon name="circle" :class="qualificationColor(preliminarySnapshotValue)"></mc-icon> {{ qualificationLabel(preliminarySnapshotValue) }}</strong></div>
         <div v-if="phaseType == 'technical'"><?= i::__('Pontuação:') ?> <strong>{{ formatNote(preliminarySnapshotValue) }}</strong></div>
@@ -40,32 +48,40 @@ $this->import('
         </div>
         <div v-if="phaseType == 'simple'"><?= i::__('Status:') ?> <strong :class="simpleStatusColor(preliminarySnapshotValue)"><mc-icon name="circle" :class="simpleStatusColor(preliminarySnapshotValue)"></mc-icon> {{ simpleStatusLabel(preliminarySnapshotValue) }}</strong></div>
     </template>
+    <?php endif; ?>
 
     <div v-if="showResults(phase)">
         <!--
             Sem publicação (ou sem snapshot — ex.: final direto sem
             preliminar), mantém o comportamento vigente (consolidado atual).
         -->
-        <template v-if="preliminarySnapshotValue === null">
-            <div v-if="phaseType == 'qualification'"><?= i::__('Resultado:') ?> <strong>{{registration.consolidatedResult}}</strong></div>
-            <div v-if="phaseType == 'technical'"><?= i::__('Pontuação:') ?> <strong>{{formatNote(registration.consolidatedResult)}}</strong></div>
+        <template v-if="<?= $appeal_two_stage ? 'preliminarySnapshotValue === null' : 'true' ?>">
+            <?php // Flag desligada: só a pontuação; os outros dois repetem o status da fase. ?>
+            <?php if ($appeal_two_stage): ?>
+            <div v-if="phaseType == 'qualification'"><?= i::__('Resultado:') ?> <strong :class="qualificationColor(currentEvaluationResult)"><mc-icon name="circle" :class="qualificationColor(currentEvaluationResult)"></mc-icon> {{ qualificationLabel(currentEvaluationResult) }}</strong></div>
+            <?php endif; ?>
+            <div v-if="phaseType == 'technical'"><?= i::__('Pontuação:') ?> <strong>{{formatNote(currentEvaluationResult)}}</strong></div>
+            <?php if ($appeal_two_stage): ?>
             <div v-if="phaseType == 'documentary'">
-                <strong v-if="registration.consolidatedResult == '1'">
+                <strong v-if="currentEvaluationResult == '1'">
                     <mc-icon name="circle" class="success__color"></mc-icon>
                     <?= i::__('Válido') ?>
                 </strong>
-                <strong v-if="registration.consolidatedResult == '-1'">
+                <strong v-if="currentEvaluationResult == '-1'">
                     <mc-icon name="circle" class="danger__color"></mc-icon>
                     <?= i::__('Inválido') ?>
                 </strong>
             </div>
+            <?php endif; ?>
             <!--
                 R06 (#132)/CA-19: sem snapshot, o método simples exibe o
                 status APLICADO (doutrina R03/#78: o aplicado é o status —
                 espelha o ramo simple do snapshot acima e o do resultado
                 final).
             -->
+            <?php if ($appeal_two_stage): ?>
             <div v-if="phaseType == 'simple'"><?= i::__('Status:') ?> <strong :class="simpleStatusColor(registration.status)"><mc-icon name="circle" :class="simpleStatusColor(registration.status)"></mc-icon> {{ simpleStatusLabel(registration.status) }}</strong></div>
+            <?php endif; ?>
         </template>
 
         <div class="opportunity-phases-timeline__buttons">
@@ -124,10 +140,11 @@ $this->import('
     tabela de inscrições da publicação final). O box "Resultado preliminar"
     permanece suprimido na fase final (gate `!phase.isLastPhase` acima).
 -->
+<?php if ($appeal_two_stage): ?>
 <div v-if="publishState.final" class="opportunity-phases-timeline__box">
     <label class="semibold opportunity-phases-timeline__label"><?= i::__('Resultado final:')?></label>
     <!-- R02 (#66): com valor formatado, o resultado substitui o status da fase -->
-    <mc-status v-if="!hasMethodResult(registration.consolidatedResult)" :status-name="getStatusDisplay(registration)"></mc-status>
+    <mc-status v-if="!hasMethodResult(currentEvaluationResult)" :status-name="getStatusDisplay(registration)"></mc-status>
 
     <!--
         R02 (#66): valor final consolidado por método FORA do gate
@@ -136,14 +153,14 @@ $this->import('
         a box ficava só no mc-status). Fonte: o vigente já exposto ao dono.
     -->
     <div>
-        <div v-if="phaseType == 'qualification'"><?= i::__('Resultado:') ?> <strong :class="qualificationColor(registration.consolidatedResult)"><mc-icon name="circle" :class="qualificationColor(registration.consolidatedResult)"></mc-icon> {{ qualificationLabel(registration.consolidatedResult) }}</strong></div>
-        <div v-if="phaseType == 'technical'"><?= i::__('Pontuação:') ?> <strong>{{formatNote(registration.consolidatedResult)}}</strong></div>
+        <div v-if="phaseType == 'qualification'"><?= i::__('Resultado:') ?> <strong :class="qualificationColor(currentEvaluationResult)"><mc-icon name="circle" :class="qualificationColor(currentEvaluationResult)"></mc-icon> {{ qualificationLabel(currentEvaluationResult) }}</strong></div>
+        <div v-if="phaseType == 'technical'"><?= i::__('Pontuação:') ?> <strong>{{formatNote(currentEvaluationResult)}}</strong></div>
         <div v-if="phaseType == 'documentary'">
-            <strong v-if="registration.consolidatedResult == '1'">
+            <strong v-if="currentEvaluationResult == '1'">
                 <mc-icon name="circle" class="success__color"></mc-icon>
                 <?= i::__('Válido') ?>
             </strong>
-            <strong v-if="registration.consolidatedResult == '-1'">
+            <strong v-if="currentEvaluationResult == '-1'">
                 <mc-icon name="circle" class="danger__color"></mc-icon>
                 <?= i::__('Inválido') ?>
             </strong>
@@ -159,3 +176,4 @@ $this->import('
         <div v-if="phaseType == 'simple'"><?= i::__('Status:') ?> <strong :class="simpleStatusColor(registration.status)"><mc-icon name="circle" :class="simpleStatusColor(registration.status)"></mc-icon> {{ simpleStatusLabel(registration.status) }}</strong></div>
     </div>
 </div>
+<?php endif; ?>

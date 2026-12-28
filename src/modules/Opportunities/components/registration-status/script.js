@@ -138,6 +138,13 @@ app.component('registration-status', {
                 Upstream: deferido parcialmente (9) avança como deferido e
                 não abre novo recurso.
             */
+            if (!$MAPAS.config.appealTwoStagePublish) {
+                // Flag desligada: comportamento da 7.8.27.
+                return this.registration.status > 1
+                    && this.registration.status <= 10
+                    && this.registration.status !== 9;
+            }
+
             return this.publishState.preliminary
                 && this.registration.status !== 9;
         },
@@ -163,6 +170,26 @@ app.component('registration-status', {
 
         statuses() {
             return this.registration.opportunity.statusLabels;
+        },
+
+        /**
+         * Resultado consolidado vigente da inscrição da fase.
+         *
+         * Registration::jsonSerialize() expõe o resultado consolidado como
+         * `evaluationResultValue` (formato do método: técnica = nota;
+         * documental = 1/-1; simples = código do status; qualificação =
+         * valid/invalid). `consolidatedResult` não vai nesse JSON, então a
+         * leitura direta dele chega undefined e o formatNote vira NaN.
+         * Mantém o fallback para `consolidatedResult` caso algum payload
+         * ainda o traga.
+         */
+        currentEvaluationResult() {
+            const value = this.registration?.evaluationResultValue;
+            if (value !== undefined && value !== null && value !== '') {
+                return value;
+            }
+
+            return this.registration?.consolidatedResult ?? null;
         },
 
         /*
@@ -197,7 +224,8 @@ app.component('registration-status', {
          * deixam os boxes no estado vigente, nunca bloqueiam a página.
          */
         async loadPreliminaryData() {
-            if (!this.registration?.id) {
+            // Flag desligada: não há preliminar, e a tela não usa estes dados.
+            if (!$MAPAS.config.appealTwoStagePublish || !this.registration?.id) {
                 return;
             }
 
@@ -252,7 +280,8 @@ app.component('registration-status', {
                 return this.text('qualification invalid');
             }
 
-            return value ?? '—';
+            // Sem avaliação (0) ou aguardando desempate (@tiebreaker): não expõe o código interno.
+            return '—';
         },
 
         /**
@@ -326,8 +355,11 @@ app.component('registration-status', {
             return $MAPAS.config.registrationResults.shouldDisplayEvaluationResults[registration.id];
         },
 		formatNote(note) {
-			note = parseFloat(note);
-			return note.toLocaleString($MAPAS.config.locale);
+			const parsed = parseFloat(note);
+			if (!Number.isFinite(parsed)) {
+				return '—';
+			}
+			return parsed.toLocaleString($MAPAS.config.locale);
 		},
         /**
          * Retorna o status no formato esperado por <mc-status>,
