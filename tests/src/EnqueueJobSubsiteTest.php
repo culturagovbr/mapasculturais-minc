@@ -2,18 +2,20 @@
 
 namespace Tests;
 
+use Doctrine\DBAL\Logging\SQLLogger;
 use MapasCulturais\Definitions\JobType;
 use MapasCulturais\Entities\Job;
 use MapasCulturais\Entities\Subsite;
 use Tests\Abstract\TestCase;
 use Tests\Traits\UserDirector;
 
-/** Subsite gravado no job e recarregado somente quando um job novo é criado. */
+/** Subsite gravado no job, sem recarregar do banco. */
 class EnqueueJobSubsiteTest extends TestCase
 {
     use UserDirector;
 
     private const JOB_SLUG = 'EnqueueJobSubsiteTest';
+    private const SUBSITE_METADATA_COUNT = 3;
 
     protected function setUp(): void
     {
@@ -93,6 +95,46 @@ class EnqueueJobSubsiteTest extends TestCase
         $this->assertNull($this->savedSubsiteId('main-site'), 'Garantindo que o job do site principal é gravado sem subsite');
     }
 
+    public function testQueryCountDoesNotGrowWithSubsiteRoles(): void
+    {
+        $fewRoles = $this->countEnqueueQueries($this->createSubsite(5));
+        $manyRoles = $this->countEnqueueQueries($this->createSubsite(30));
+
+        $this->assertGreaterThan(0, $fewRoles, 'Garantindo que as consultas foram contadas');
+        $this->assertSame($fewRoles, $manyRoles, 'Garantindo que o agendamento não consulta o banco por papel do subsite');
+    }
+
+    private function countEnqueueQueries(int $subsiteId): int
+    {
+        $this->app->em->clear();
+        $this->useSubsite($subsiteId);
+
+        $counter = new class implements SQLLogger {
+            public int $total = 0;
+
+            public function startQuery($sql, ?array $params = null, ?array $types = null): void
+            {
+                $this->total++;
+            }
+
+            public function stopQuery(): void
+            {
+            }
+        };
+
+        $configuration = $this->app->em->getConnection()->getConfiguration();
+        $previousLogger = $configuration->getSQLLogger();
+        $configuration->setSQLLogger($counter);
+
+        try {
+            $this->enqueue("queries-{$subsiteId}");
+        } finally {
+            $configuration->setSQLLogger($previousLogger);
+        }
+
+        return $counter->total;
+    }
+
     private function enqueue(string $key, ?int $subsite_id = null): Job
     {
         return $this->app->enqueueJob(self::JOB_SLUG, ['key' => $key], '2099-01-01 00:00:00', subsite: $subsite_id);
@@ -115,7 +157,7 @@ class EnqueueJobSubsiteTest extends TestCase
         return $this->app->subsite;
     }
 
-    private function createSubsite(): int
+    private function createSubsite(int $rolesCount = 0): int
     {
         $owner = $this->userDirector->createUser();
         $conn = $this->app->em->getConnection();
@@ -129,6 +171,24 @@ class EnqueueJobSubsiteTest extends TestCase
             'url' => "subsite{$id}.localhost",
             'namespace' => 'Subsite',
         ]);
+
+        for ($i = 0; $i < self::SUBSITE_METADATA_COUNT; $i++) {
+            $conn->insert('subsite_meta', [
+                'id' => $conn->fetchOne("SELECT nextval('subsite_meta_id_seq')"),
+                'object_id' => $id,
+                'key' => "meta{$i}",
+                'value' => 'valor',
+            ]);
+        }
+
+        for ($i = 0; $i < $rolesCount; $i++) {
+            $conn->insert('role', [
+                'id' => $conn->fetchOne("SELECT nextval('role_id_seq')"),
+                'usr_id' => $owner->id,
+                'name' => "role{$i}",
+                'subsite_id' => $id,
+            ]);
+        }
 
         return $id;
     }

@@ -2355,7 +2355,7 @@ class App
         $job = new Job($type);
 
         if (is_null($subsite) && $this->subsite) {
-            $subsite = $this->subsite->refreshed();
+            $subsite = $this->repo("Subsite")->find($this->subsite->id);
         }
 
         if ($subsite) {
